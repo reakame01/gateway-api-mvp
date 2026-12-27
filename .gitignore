@@ -1,0 +1,32 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+artifacts/
+TestResults/
+*.nupkg
+project.lock.json
+
+## Env / secrets
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+secrets.json
+*.pfx
+*.pem
+
+## IDE
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+## Coverage
+coverage/
+*.coverage
+*.coveragexml
