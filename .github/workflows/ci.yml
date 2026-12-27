@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build
+        run: |
+          dotnet build Gateway.Api/Gateway.Api.csproj --configuration Release
+          dotnet build Gateway.Worker/Gateway.Worker.csproj --configuration Release
+          dotnet build MockBank.Api/MockBank.Api.csproj --configuration Release
+          dotnet build MerchantSimulator/MerchantSimulator.csproj --configuration Release
+
+      - name: Unit tests
+        run: |
+          dotnet test tests/Gateway.UnitTests/Gateway.UnitTests.csproj --configuration Release
+          dotnet test tests/MockBank.UnitTests/MockBank.UnitTests.csproj --configuration Release
+
+      - name: Integration tests
+        run: dotnet test tests/Gateway.IntegrationTests/Gateway.IntegrationTests.csproj --configuration Release
