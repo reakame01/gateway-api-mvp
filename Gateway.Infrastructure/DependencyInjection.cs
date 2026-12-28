@@ -1,6 +1,8 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Outbox;
 using Gateway.Application.PaymentSessions;
 using Gateway.Infrastructure.Bank;
+using Gateway.Infrastructure.Messaging;
 using Gateway.Infrastructure.Persistence;
 using Gateway.Infrastructure.Security;
 using Gateway.Infrastructure.Seeding;
@@ -12,6 +14,9 @@ namespace Gateway.Infrastructure;
 
 public static class DependencyInjection
 {
+    private const string DefaultConsumerGroupId = "payment-worker";
+    private const int DefaultOutboxBatchSize = 50;
+
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         var connectionString = configuration.GetConnectionString("GatewayDb")
@@ -33,7 +38,9 @@ public static class DependencyInjection
             testAccounts,
             ReadDuration(configuration["Bank:InquiryDelay"], TimeSpan.FromSeconds(5))));
 
-        // Gateway.Worker shares this registration without a bank address, so a missing BaseUrl is allowed here.
+        services.AddScoped<IOutboxStore, EfOutboxStore>();
+
+        // Gateway.Api shares this registration without a bank address; AddWorkerMessaging requires one.
         var bankBaseUrl = configuration["Bank:BaseUrl"];
         var bankTimeout = ReadDuration(configuration["Bank:Timeout"], TimeSpan.FromSeconds(3));
         services.AddHttpClient<IBankClient, HttpBankClient>(client =>
@@ -47,6 +54,39 @@ public static class DependencyInjection
         });
 
         return services;
+    }
+
+    public static IServiceCollection AddWorkerMessaging(this IServiceCollection services, IConfiguration configuration)
+    {
+        var bootstrapServers = Require(configuration, "Kafka:BootstrapServers");
+        Require(configuration, "Bank:BaseUrl");
+
+        var groupId = configuration["Kafka:ConsumerGroupId"];
+        services.AddSingleton(new KafkaSettings(
+            bootstrapServers,
+            string.IsNullOrWhiteSpace(groupId) ? DefaultConsumerGroupId : groupId));
+
+        var batchSize = int.TryParse(configuration["Outbox:BatchSize"], out var parsed) && parsed > 0
+            ? parsed
+            : DefaultOutboxBatchSize;
+        services.AddSingleton(new OutboxSettings(
+            ReadDuration(configuration["Outbox:PollInterval"], TimeSpan.FromSeconds(1)),
+            batchSize,
+            ReadDuration(configuration["Outbox:PublishTimeout"], TimeSpan.FromSeconds(10))));
+        services.AddSingleton(new PaymentWorkerSettings(
+            ReadDuration(configuration["PaymentWorker:RetryDelay"], TimeSpan.FromSeconds(2))));
+
+        services.AddSingleton<IMessagePublisher, KafkaMessagePublisher>();
+        services.AddSingleton<KafkaTopicInitializer>();
+        return services;
+    }
+
+    private static string Require(IConfiguration configuration, string key)
+    {
+        var value = configuration[key];
+        return string.IsNullOrWhiteSpace(value)
+            ? throw new InvalidOperationException($"Configuration '{key}' is missing.")
+            : value;
     }
 
     private static TimeSpan ReadDuration(string? value, TimeSpan fallback)

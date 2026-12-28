@@ -1,4 +1,6 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Outbox;
+using Gateway.Application.Payments;
 using Gateway.Application.PaymentSessions;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -11,6 +13,14 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<PaymentSessionService>();
         services.AddScoped<CheckoutService>();
+        return services;
+    }
+
+    // Kept apart from AddApplication because Gateway.Api has no broker to publish to.
+    public static IServiceCollection AddWorkerApplication(this IServiceCollection services)
+    {
+        services.AddScoped<OutboxPublisher>();
+        services.AddScoped<PaymentProcessor>();
         return services;
     }
 }

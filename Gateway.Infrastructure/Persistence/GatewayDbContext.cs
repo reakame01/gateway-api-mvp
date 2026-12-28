@@ -13,6 +13,8 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
 
     public DbSet<PaymentEvent> PaymentEvents => Set<PaymentEvent>();
 
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("public");
@@ -99,6 +101,22 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
                 .WithMany()
                 .HasForeignKey(paymentEvent => paymentEvent.PaymentId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OutboxMessage>(entity =>
+        {
+            entity.ToTable("outbox_messages");
+            entity.HasKey(message => message.Id);
+            entity.Property(message => message.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(message => message.Topic).HasColumnName("topic").HasMaxLength(128).IsRequired();
+            entity.Property(message => message.MessageKey).HasColumnName("message_key").HasMaxLength(128).IsRequired();
+            entity.Property(message => message.Payload).HasColumnName("payload").HasColumnType("jsonb").IsRequired();
+            entity.Property(message => message.CreatedAt).HasColumnName("created_at");
+            entity.Property(message => message.PublishedAt).HasColumnName("published_at");
+            // The publisher only scans pending rows, so keep the index limited to them.
+            entity.HasIndex(message => new { message.CreatedAt, message.Id })
+                .HasDatabaseName("IX_outbox_messages_pending")
+                .HasFilter("published_at IS NULL");
         });
 
         base.OnModelCreating(modelBuilder);

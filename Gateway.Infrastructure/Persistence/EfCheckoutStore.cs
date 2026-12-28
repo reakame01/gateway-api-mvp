@@ -14,6 +14,14 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
             .SingleOrDefaultAsync(session => session.CheckoutToken == checkoutToken, cancellationToken);
     }
 
+    public Task<PaymentSession?> GetByIdAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        // Detached so each delivery sees the latest committed state.
+        return db.PaymentSessions
+            .AsNoTracking()
+            .SingleOrDefaultAsync(session => session.Id == sessionId, cancellationToken);
+    }
+
     public Task<string> GetMerchantNameAsync(string merchantId, CancellationToken cancellationToken)
     {
         return db.Merchants
@@ -26,6 +34,7 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
         PaymentSession session,
         DateTimeOffset now,
         PaymentEvent paymentEvent,
+        OutboxMessage outboxMessage,
         CancellationToken cancellationToken)
     {
         // Only one confirm may leave CREATED, and only while the session is still unexpired.
@@ -41,7 +50,8 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
                         .SetProperty(row => row.PayerAccount, session.PayerAccount),
                     cancellationToken),
             paymentEvent,
-            cancellationToken);
+            cancellationToken,
+            outboxMessage);
     }
 
     public Task<bool> TrySaveResultAsync(
@@ -75,9 +85,11 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
     private async Task<bool> SaveWithEventAsync(
         Func<Task<int>> update,
         PaymentEvent paymentEvent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OutboxMessage? outboxMessage = null)
     {
-        // The status change and its event commit together so history never disagrees with the row.
+        // The status change, its event, and any outbox message commit together,
+        // so a PROCESSING payment always has the message that will settle it.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         if (await update() == 0)
         {
@@ -86,8 +98,23 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
         }
 
         db.PaymentEvents.Add(paymentEvent);
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (outboxMessage is not null)
+        {
+            db.OutboxMessages.Add(outboxMessage);
+        }
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            // Drop the failed inserts so a later save on this context cannot write them alone.
+            db.ChangeTracker.Clear();
+            throw;
+        }
+
         return true;
     }
 }

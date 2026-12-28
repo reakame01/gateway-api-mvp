@@ -42,8 +42,6 @@ public sealed class CheckoutApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:GatewayDb", _gatewayDb.GetConnectionString());
         builder.UseSetting("Database:ApplyMigrationsOnStartup", "true");
-        builder.UseSetting("Bank:BaseUrl", "http://mock-bank.test");
-        builder.UseSetting("Bank:Timeout", "00:00:02");
         builder.ConfigureLogging(logging =>
         {
             logging.SetMinimumLevel(LogLevel.Trace);

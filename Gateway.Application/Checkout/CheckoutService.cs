@@ -1,3 +1,4 @@
+using Gateway.Application.Outbox;
 using Gateway.Application.PaymentSessions;
 using Gateway.Domain;
 
@@ -6,7 +7,6 @@ namespace Gateway.Application.Checkout;
 public sealed class CheckoutService(
     ICheckoutStore checkoutStore,
     IPaymentSessionStore sessionStore,
-    IBankClient bankClient,
     CheckoutFlowSettings settings,
     TimeProvider clock)
 {
@@ -41,42 +41,17 @@ public sealed class CheckoutService(
 
         var now = clock.GetUtcNow();
         var started = Transition(session, () => session.StartProcessing(accountNo), now);
-        // The conditional update picks a single winner, so only one confirm reaches the bank.
-        if (!await checkoutStore.TryStartProcessingAsync(session, now, started, cancellationToken))
+        var requested = PaymentRequestedMessage.CreateOutbox(session.Id, now);
+        // The conditional update picks a single winner, so only one payment.requested is written.
+        if (!await checkoutStore.TryStartProcessingAsync(session, now, started, requested, cancellationToken))
         {
             // The session may have expired between the read and the update; record that before rejecting.
             await LoadAsync(token, cancellationToken);
             throw NotConfirmable();
         }
 
-        // PROCESSING is committed. Finish the debit and record its result even if the payer disconnects,
-        // otherwise the payment would be stranded without an outcome.
-        var settled = await SettleAsync(session, CancellationToken.None);
-        return ToView(settled, merchantName);
-    }
-
-    private async Task<PaymentSession> SettleAsync(PaymentSession session, CancellationToken cancellationToken)
-    {
-        var outcome = await bankClient.DebitAsync(
-            new BankDebitRequest(session.Id, session.PayerAccount!, session.Amount),
-            cancellationToken);
-
-        var now = clock.GetUtcNow();
-        bool saved;
-        if (outcome == BankDebitOutcome.Unknown)
-        {
-            session.ScheduleInquiry(now + settings.InquiryDelay);
-            saved = await checkoutStore.TryScheduleInquiryAsync(session, cancellationToken);
-        }
-        else
-        {
-            Action settle = outcome == BankDebitOutcome.Succeeded ? session.Succeed : session.Fail;
-            var result = Transition(session, settle, now);
-            // Guarded by PROCESSING so a concurrent settlement is never overwritten.
-            saved = await checkoutStore.TrySaveResultAsync(session, result, cancellationToken);
-        }
-
-        return saved ? session : await ReloadAsync(session.Id, cancellationToken);
+        // The committed outbox message hands the debit to the Payment Worker.
+        return ToView(session, merchantName);
     }
 
     private static PaymentSessionException NotFound()

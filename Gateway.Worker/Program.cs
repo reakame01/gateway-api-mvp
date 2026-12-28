@@ -1,11 +1,7 @@
-using Gateway.Application;
-using Gateway.Infrastructure;
 using Gateway.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration);
-builder.Services.AddHostedService<Worker>();
+builder.Services.AddGatewayWorker(builder.Configuration);
 
 var host = builder.Build();
 host.Run();

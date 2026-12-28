@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Gateway.Application.Checkout;
+using Gateway.Application.Outbox;
 using Gateway.Domain;
 using Gateway.Infrastructure.Bank;
 using Gateway.Infrastructure.Persistence;
@@ -109,60 +110,34 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
         Assert.Equal(PaymentStatus.CREATED, (await LoadSessionAsync(id)).Status);
     }
 
-    [Fact]
-    public async Task Successful_confirm_debits_the_bank_and_records_events()
-    {
-        var (id, token) = await CreateSessionAsync();
-        var before = await BalanceAsync("1000000001");
-
-        var body = await ReadCheckoutAsync(await ConfirmAsync(token));
-
-        Assert.Equal("SUCCEEDED", body.Status);
-        Assert.Equal("1000000001", (await LoadSessionAsync(id)).PayerAccount);
-        Assert.Equal(before - 15000, await BalanceAsync("1000000001"));
-        var debit = await BankDebitAsync(id);
-        Assert.Equal(15000, debit.Amount);
-        Assert.Equal("1000000001", debit.AccountNo);
-        Assert.Equal(["CREATED>PROCESSING", "PROCESSING>SUCCEEDED"], await TransitionsAsync(id));
-    }
-
     [Theory]
+    [InlineData("1000000001")]
     [InlineData("1000000002")]
+    [InlineData("1000000003")]
+    [InlineData("1000000004")]
     [InlineData("1000000005")]
-    public async Task Rejected_confirm_fails_and_leaves_the_balance(string accountNo)
+    public async Task Confirm_queues_the_payment_without_calling_the_bank(string accountNo)
     {
         var (id, token) = await CreateSessionAsync();
         var before = await BalanceAsync(accountNo);
 
         var body = await ReadCheckoutAsync(await ConfirmAsync(token, accountNo));
 
-        Assert.Equal("FAILED", body.Status);
-        Assert.Equal(before, await BalanceAsync(accountNo));
-        Assert.Equal(["CREATED>PROCESSING", "PROCESSING>FAILED"], await TransitionsAsync(id));
-    }
-
-    [Theory]
-    [InlineData("1000000003")]
-    [InlineData("1000000004")]
-    public async Task Unknown_bank_outcome_stays_processing_with_an_inquiry_time(string accountNo)
-    {
-        var (id, token) = await CreateSessionAsync();
-
-        var body = await ReadCheckoutAsync(await ConfirmAsync(token, accountNo));
-
         Assert.Equal("PROCESSING", body.Status);
         var session = await LoadSessionAsync(id);
         Assert.Equal(PaymentStatus.PROCESSING, session.Status);
-        Assert.NotNull(session.NextInquiryAt);
-        Assert.Equal(1, _factory.BankCalls[id]);
+        Assert.Equal(accountNo, session.PayerAccount);
+        Assert.Null(session.NextInquiryAt);
+        Assert.False(_factory.BankCalls.ContainsKey(id));
+        Assert.Equal(before, await BalanceAsync(accountNo));
+        Assert.Equal(1, await OutboxCountAsync(id));
         Assert.Equal(["CREATED>PROCESSING"], await TransitionsAsync(id));
     }
 
     [Fact]
-    public async Task Concurrent_confirms_debit_once()
+    public async Task Concurrent_confirms_queue_one_payment()
     {
         var (id, token) = await CreateSessionAsync();
-        var before = await BalanceAsync("1000000001");
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => ConfirmAsync(token)));
 
@@ -172,9 +147,9 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
             await AssertErrorAsync(loser, HttpStatusCode.Conflict, "CHECKOUT_NOT_CONFIRMABLE");
         }
 
-        Assert.Equal(1, _factory.BankCalls[id]);
-        Assert.Equal(before - 15000, await BalanceAsync("1000000001"));
-        Assert.Equal(["CREATED>PROCESSING", "PROCESSING>SUCCEEDED"], await TransitionsAsync(id));
+        Assert.Equal(1, await OutboxCountAsync(id));
+        Assert.False(_factory.BankCalls.ContainsKey(id));
+        Assert.Equal(["CREATED>PROCESSING"], await TransitionsAsync(id));
     }
 
     [Fact]
@@ -201,29 +176,11 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
             """{"accountNo":"1000000001","otp":"123456","amount":1,"status":"FAILED"}"""));
         var polled = await GetCheckoutAsync(token, "?amount=1&status=FAILED");
 
-        Assert.Equal(15000, (await BankDebitAsync(id)).Amount);
-        Assert.Equal("SUCCEEDED", body.Status);
+        Assert.Equal(15000, (await LoadSessionAsync(id)).Amount);
+        Assert.Equal("PROCESSING", body.Status);
         Assert.Equal(15000, body.Amount);
-        Assert.Equal("SUCCEEDED", polled.Status);
+        Assert.Equal("PROCESSING", polled.Status);
         Assert.Equal(15000, polled.Amount);
-    }
-
-    [Fact]
-    public async Task Confirm_finishes_after_the_client_disconnects()
-    {
-        var (id, token) = await CreateSessionAsync();
-        using var caller = new CancellationTokenSource();
-        var request = _factory.CreateClient().PostAsJsonAsync(
-            $"/v1/checkout/{token}/confirm",
-            new { accountNo = "1000000003", otp = "123456" },
-            caller.Token);
-
-        await WaitUntilAsync(() => Task.FromResult(_factory.BankCalls.ContainsKey(id)));
-        await caller.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
-
-        await WaitUntilAsync(async () => (await LoadSessionAsync(id)).NextInquiryAt is not null);
-        Assert.Equal(PaymentStatus.PROCESSING, (await LoadSessionAsync(id)).Status);
     }
 
     [Fact]
@@ -257,12 +214,14 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
     }
 
     [Fact]
-    public void Gateway_reaches_the_bank_only_over_http()
+    public void Gateway_api_has_no_bank_or_kafka_connection()
     {
         _ = _factory.CreateClient();
         var configuration = _factory.Services.GetRequiredService<IConfiguration>();
 
-        Assert.False(string.IsNullOrWhiteSpace(configuration["Bank:BaseUrl"]));
+        Assert.True(string.IsNullOrWhiteSpace(configuration["Bank:BaseUrl"]));
+        Assert.True(string.IsNullOrWhiteSpace(configuration["Kafka:BootstrapServers"]));
+        Assert.Null(_factory.Services.GetService<IMessagePublisher>());
         Assert.Null(configuration.GetConnectionString("BankDb"));
         Assert.DoesNotContain(
             configuration.GetSection("ConnectionStrings").GetChildren(),
@@ -352,9 +311,9 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
 
         loaded.StartProcessing("1000000001");
         Assert.True(await store.TryStartProcessingAsync(
-            loaded, now, NewEvent(loaded.Id, PaymentStatus.CREATED, PaymentStatus.PROCESSING), CancellationToken.None));
+            loaded, now, NewEvent(loaded.Id, PaymentStatus.CREATED, PaymentStatus.PROCESSING), PaymentRequestedMessage.CreateOutbox(loaded.Id, now), CancellationToken.None));
         Assert.False(await store.TryStartProcessingAsync(
-            loaded, now, NewEvent(loaded.Id, PaymentStatus.CREATED, PaymentStatus.PROCESSING), CancellationToken.None));
+            loaded, now, NewEvent(loaded.Id, PaymentStatus.CREATED, PaymentStatus.PROCESSING), PaymentRequestedMessage.CreateOutbox(loaded.Id, now), CancellationToken.None));
 
         loaded.ScheduleInquiry(now.AddSeconds(5));
         Assert.True(await store.TryScheduleInquiryAsync(loaded, CancellationToken.None));
@@ -512,21 +471,11 @@ public sealed class CheckoutApiTests : IClassFixture<CheckoutApiFactory>
         return await db.Accounts.Where(account => account.AccountNo == accountNo).Select(account => account.Balance).SingleAsync();
     }
 
-    private async Task<MockBank.Domain.BankTransaction> BankDebitAsync(string id)
+    private async Task<int> OutboxCountAsync(string id)
     {
-        await using var scope = _factory.Bank.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<MockBankDbContext>();
-        return await db.BankTransactions.AsNoTracking().SingleAsync(row => row.GatewayReference == id);
-    }
-
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!await condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for the expected state.");
-            await Task.Delay(20);
-        }
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+        return await db.OutboxMessages.CountAsync(message => message.MessageKey == id);
     }
 
     private async Task<PaymentSession> LoadSessionAsync(string id)
