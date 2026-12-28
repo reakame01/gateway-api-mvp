@@ -13,6 +13,14 @@ public static class WorkerRegistration
         services.AddWorkerMessaging(configuration);
         services.AddHostedService<OutboxPublisherService>();
         services.AddHostedService<PaymentConsumerService>();
+
+        var inquiry = Infrastructure.DependencyInjection.ReadInquirySettings(configuration);
+        inquiry.Validate();
+        if (inquiry.Enabled)
+        {
+            services.AddHostedService<InquiryService>();
+        }
+
         return services;
     }
 }

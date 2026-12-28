@@ -29,7 +29,7 @@ public sealed class PaymentSession
 
     public DateTimeOffset? NextInquiryAt { get; private set; }
 
-    public int InquiryCount { get; init; }
+    public int InquiryCount { get; private set; }
 
     public required DateTimeOffset CreatedAt { get; init; }
 
@@ -124,5 +124,16 @@ public sealed class PaymentSession
     public void ScheduleInquiry(DateTimeOffset nextInquiryAt)
     {
         NextInquiryAt = nextInquiryAt;
+    }
+
+    public void BeginInquiry(DateTimeOffset nextInquiryAt)
+    {
+        InquiryCount++;
+        NextInquiryAt = nextInquiryAt;
+    }
+
+    public void RequireReview()
+    {
+        Status = PaymentSessionStateMachine.Transition(Status, PaymentStatus.REQUIRES_REVIEW);
     }
 }

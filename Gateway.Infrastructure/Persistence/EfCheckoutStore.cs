@@ -72,9 +72,13 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
 
     public async Task<bool> TryScheduleInquiryAsync(PaymentSession session, CancellationToken cancellationToken)
     {
-        // Schedule inquiry only while the outcome is still open; a settled payment needs none.
+        // Schedule inquiry only while the outcome is still open, and never overwrite a schedule
+        // the inquiry job has already claimed.
         var updated = await db.PaymentSessions
-            .Where(row => row.Id == session.Id && row.Status == PaymentStatus.PROCESSING)
+            .Where(row =>
+                row.Id == session.Id
+                && row.Status == PaymentStatus.PROCESSING
+                && row.NextInquiryAt == null)
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(row => row.NextInquiryAt, session.NextInquiryAt),
                 cancellationToken);
@@ -82,7 +86,7 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
         return updated == 1;
     }
 
-    private async Task<bool> SaveWithEventAsync(
+    internal async Task<bool> SaveWithEventAsync(
         Func<Task<int>> update,
         PaymentEvent paymentEvent,
         CancellationToken cancellationToken,

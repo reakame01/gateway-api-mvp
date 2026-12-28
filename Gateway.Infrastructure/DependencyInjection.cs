@@ -1,4 +1,5 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Inquiry;
 using Gateway.Application.Outbox;
 using Gateway.Application.PaymentSessions;
 using Gateway.Infrastructure.Bank;
@@ -41,19 +42,25 @@ public static class DependencyInjection
         services.AddScoped<IOutboxStore, EfOutboxStore>();
 
         // Gateway.Api shares this registration without a bank address; AddWorkerMessaging requires one.
-        var bankBaseUrl = configuration["Bank:BaseUrl"];
-        var bankTimeout = ReadDuration(configuration["Bank:Timeout"], TimeSpan.FromSeconds(3));
-        services.AddHttpClient<IBankClient, HttpBankClient>(client =>
-        {
-            if (!string.IsNullOrWhiteSpace(bankBaseUrl))
-            {
-                client.BaseAddress = new Uri(bankBaseUrl.TrimEnd('/') + "/");
-            }
-
-            client.Timeout = bankTimeout;
-        });
+        services.AddHttpClient<IBankClient, HttpBankClient>(client => ConfigureBankClient(client, configuration));
 
         return services;
+    }
+
+    private static void ConfigureBankClient(HttpClient client, IConfiguration configuration)
+    {
+        var bankBaseUrl = configuration["Bank:BaseUrl"];
+        if (!string.IsNullOrWhiteSpace(bankBaseUrl))
+        {
+            client.BaseAddress = new Uri(bankBaseUrl.TrimEnd('/') + "/");
+        }
+
+        client.Timeout = ReadBankTimeout(configuration);
+    }
+
+    private static TimeSpan ReadBankTimeout(IConfiguration configuration)
+    {
+        return ReadDuration(configuration["Bank:Timeout"], TimeSpan.FromSeconds(3));
     }
 
     public static IServiceCollection AddWorkerMessaging(this IServiceCollection services, IConfiguration configuration)
@@ -76,9 +83,26 @@ public static class DependencyInjection
         services.AddSingleton(new PaymentWorkerSettings(
             ReadDuration(configuration["PaymentWorker:RetryDelay"], TimeSpan.FromSeconds(2))));
 
+        services.AddSingleton(ReadInquirySettings(configuration));
+        services.AddScoped<IInquiryStore, EfInquiryStore>();
+        services.AddHttpClient<IBankInquiryClient, HttpBankInquiryClient>(client => ConfigureBankClient(client, configuration));
         services.AddSingleton<IMessagePublisher, KafkaMessagePublisher>();
         services.AddSingleton<KafkaTopicInitializer>();
         return services;
+    }
+
+    // GetValue keeps out-of-range values so InquirySettings.Validate can reject them at startup.
+    public static InquirySettings ReadInquirySettings(IConfiguration configuration)
+    {
+        return new InquirySettings(
+            configuration.GetValue("Inquiry:Enabled", true),
+            configuration.GetValue("Inquiry:PollInterval", TimeSpan.FromSeconds(1)),
+            configuration.GetValue("Inquiry:BatchSize", 20),
+            configuration.GetValue("Inquiry:MaxAttempts", 5),
+            configuration.GetValue("Inquiry:BaseDelay", TimeSpan.FromSeconds(10)),
+            configuration.GetValue("Inquiry:MaxDelay", TimeSpan.FromMinutes(1)),
+            configuration.GetValue("Inquiry:StaleAfter", TimeSpan.FromMinutes(1)),
+            ReadBankTimeout(configuration));
     }
 
     private static string Require(IConfiguration configuration, string key)
