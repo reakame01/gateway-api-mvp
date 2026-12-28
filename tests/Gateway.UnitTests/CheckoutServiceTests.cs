@@ -1,4 +1,5 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Outbox;
 using Gateway.Application.PaymentSessions;
 using Gateway.Domain;
 
@@ -12,7 +13,6 @@ public sealed class CheckoutServiceTests
 
     private readonly FakeStore _store = new();
     private readonly MutableClock _clock = new(Start);
-    private readonly FakeBank _bank = new();
     private readonly CheckoutService _service;
 
     public CheckoutServiceTests()
@@ -21,7 +21,6 @@ public sealed class CheckoutServiceTests
         _service = new CheckoutService(
             _store,
             _store,
-            _bank,
             new CheckoutFlowSettings(Accounts, TimeSpan.FromSeconds(5)),
             _clock);
     }
@@ -65,42 +64,22 @@ public sealed class CheckoutServiceTests
     }
 
     [Fact]
-    public async Task Confirm_debits_the_stored_amount_and_records_success()
+    public async Task Confirm_starts_processing_and_writes_payment_requested()
     {
-        PaymentStatus? statusDuringDebit = null;
-        _bank.OnDebit = () => statusDuringDebit = _store.Stored.Status;
-
         var view = await Confirm();
-
-        Assert.Equal("SUCCEEDED", view.Status);
-        Assert.Equal(PaymentStatus.PROCESSING, statusDuringDebit);
-        Assert.Equal("1000000001", _store.Stored.PayerAccount);
-        Assert.Equal(new BankDebitRequest("ps_test", "1000000001", 15000), Assert.Single(_bank.Requests));
-        AssertEvents(PaymentStatus.PROCESSING, PaymentStatus.SUCCEEDED);
-    }
-
-    [Fact]
-    public async Task Confirm_records_failure_when_the_bank_rejects()
-    {
-        _bank.Outcome = BankDebitOutcome.Rejected;
-
-        var view = await Confirm("1000000002");
-
-        Assert.Equal("FAILED", view.Status);
-        AssertEvents(PaymentStatus.PROCESSING, PaymentStatus.FAILED);
-    }
-
-    [Fact]
-    public async Task Confirm_stays_processing_and_schedules_inquiry_when_outcome_is_unknown()
-    {
-        _bank.Outcome = BankDebitOutcome.Unknown;
-
-        var view = await Confirm("1000000003");
 
         Assert.Equal("PROCESSING", view.Status);
         Assert.Equal(PaymentStatus.PROCESSING, _store.Stored.Status);
-        Assert.Equal(Start.AddSeconds(5), _store.Stored.NextInquiryAt);
+        Assert.Equal("1000000001", _store.Stored.PayerAccount);
+        Assert.Null(_store.Stored.NextInquiryAt);
         AssertEvents(PaymentStatus.PROCESSING);
+
+        var outbox = Assert.Single(_store.Outbox);
+        Assert.Equal(OutboxTopics.PaymentRequested, outbox.Topic);
+        Assert.Equal("ps_test", outbox.MessageKey);
+        Assert.Null(outbox.PublishedAt);
+        var message = PaymentRequestedMessage.TryParse(outbox.Payload);
+        Assert.Equal(new PaymentRequestedMessage(outbox.Id, "ps_test", Start), message);
     }
 
     [Theory]
@@ -114,7 +93,7 @@ public sealed class CheckoutServiceTests
         Assert.Equal(400, error.StatusCode);
         Assert.Equal("INVALID_OTP", error.Code);
         Assert.Equal(PaymentStatus.CREATED, _store.Stored.Status);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Theory]
@@ -128,7 +107,7 @@ public sealed class CheckoutServiceTests
         Assert.Equal(400, error.StatusCode);
         Assert.Equal("INVALID_ACCOUNT_NO", error.Code);
         Assert.Equal(PaymentStatus.CREATED, _store.Stored.Status);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
@@ -141,7 +120,7 @@ public sealed class CheckoutServiceTests
         Assert.Equal(409, error.StatusCode);
         Assert.Equal("CHECKOUT_NOT_CONFIRMABLE", error.Code);
         Assert.Equal(PaymentStatus.EXPIRED, _store.Stored.Status);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
@@ -160,7 +139,7 @@ public sealed class CheckoutServiceTests
 
         Assert.Equal("CHECKOUT_NOT_CONFIRMABLE", error.Code);
         Assert.Equal(PaymentStatus.EXPIRED, _store.Stored.Status);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
@@ -173,28 +152,7 @@ public sealed class CheckoutServiceTests
         Assert.Equal(409, error.StatusCode);
         Assert.Equal("CHECKOUT_NOT_CONFIRMABLE", error.Code);
         Assert.Equal(PaymentStatus.CANCELLED, _store.Stored.Status);
-        Assert.Empty(_bank.Requests);
-    }
-
-    [Fact]
-    public async Task Confirm_records_the_bank_result_after_the_caller_disconnects()
-    {
-        using var caller = new CancellationTokenSource();
-        _bank.OnDebit = caller.Cancel;
-
-        await Confirm(cancellationToken: caller.Token);
-
-        Assert.Equal(PaymentStatus.SUCCEEDED, _store.Stored.Status);
-    }
-
-    [Fact]
-    public async Task Confirm_returns_the_current_status_when_another_writer_settled_it()
-    {
-        _store.BeforeSaveResult = () => _store.Stored.Fail();
-
-        var view = await Confirm();
-
-        Assert.Equal("FAILED", view.Status);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
@@ -205,11 +163,11 @@ public sealed class CheckoutServiceTests
 
         Assert.Equal(404, error.StatusCode);
         Assert.Equal("CHECKOUT_NOT_FOUND", error.Code);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
-    public async Task Second_confirm_after_success_is_rejected_without_another_debit()
+    public async Task Second_confirm_is_rejected_without_another_outbox_message()
     {
         await Confirm();
 
@@ -217,12 +175,12 @@ public sealed class CheckoutServiceTests
 
         Assert.Equal(409, error.StatusCode);
         Assert.Equal("CHECKOUT_NOT_CONFIRMABLE", error.Code);
-        Assert.Equal(PaymentStatus.SUCCEEDED, _store.Stored.Status);
-        Assert.Single(_bank.Requests);
+        Assert.Equal(PaymentStatus.PROCESSING, _store.Stored.Status);
+        Assert.Single(_store.Outbox);
     }
 
     [Fact]
-    public async Task Confirm_that_loses_the_race_does_not_call_the_bank()
+    public async Task Confirm_that_loses_the_race_writes_no_outbox_message()
     {
         _store.BeforeStartProcessing = () => _store.Stored.StartProcessing("1000000002");
 
@@ -230,26 +188,12 @@ public sealed class CheckoutServiceTests
 
         Assert.Equal("CHECKOUT_NOT_CONFIRMABLE", error.Code);
         Assert.Equal("1000000002", _store.Stored.PayerAccount);
-        Assert.Empty(_bank.Requests);
-    }
-
-    [Fact]
-    public async Task Confirm_schedules_inquiry_after_the_caller_disconnects()
-    {
-        using var caller = new CancellationTokenSource();
-        _bank.Outcome = BankDebitOutcome.Unknown;
-        _bank.OnDebit = caller.Cancel;
-
-        var view = await Confirm(cancellationToken: caller.Token);
-
-        Assert.Equal("PROCESSING", view.Status);
-        Assert.Equal(Start.AddSeconds(5), _store.Stored.NextInquiryAt);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
     public async Task Get_does_not_expire_a_processing_session()
     {
-        _bank.Outcome = BankDebitOutcome.Unknown;
         await Confirm();
         _clock.Now = Start.AddHours(1);
 
@@ -266,7 +210,6 @@ public sealed class CheckoutServiceTests
         var service = new CheckoutService(
             _store,
             _store,
-            _bank,
             new CheckoutFlowSettings([tooLong], TimeSpan.FromSeconds(5)),
             _clock);
 
@@ -274,7 +217,7 @@ public sealed class CheckoutServiceTests
             () => service.ConfirmAsync(Token, new ConfirmCheckoutCommand(tooLong, "123456")));
 
         Assert.Equal("INVALID_ACCOUNT_NO", error.Code);
-        Assert.Empty(_bank.Requests);
+        Assert.Empty(_store.Outbox);
     }
 
     [Fact]
@@ -284,13 +227,12 @@ public sealed class CheckoutServiceTests
         var service = new CheckoutService(
             _store,
             _store,
-            _bank,
             new CheckoutFlowSettings([account], TimeSpan.FromSeconds(5)),
             _clock);
 
         var view = await service.ConfirmAsync(Token, new ConfirmCheckoutCommand(account, "123456"));
 
-        Assert.Equal("SUCCEEDED", view.Status);
+        Assert.Equal("PROCESSING", view.Status);
     }
 
     [Theory]
@@ -323,7 +265,7 @@ public sealed class CheckoutServiceTests
 
         var view = await Confirm();
 
-        Assert.Equal("SUCCEEDED", view.Status);
+        Assert.Equal("PROCESSING", view.Status);
     }
 
     [Fact]
@@ -373,23 +315,6 @@ public sealed class CheckoutServiceTests
         }
     }
 
-    private sealed class FakeBank : IBankClient
-    {
-        public BankDebitOutcome Outcome { get; set; } = BankDebitOutcome.Succeeded;
-
-        public Action? OnDebit { get; set; }
-
-        public List<BankDebitRequest> Requests { get; } = [];
-
-        public Task<BankDebitOutcome> DebitAsync(BankDebitRequest request, CancellationToken cancellationToken)
-        {
-            Requests.Add(request);
-            OnDebit?.Invoke();
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(Outcome);
-        }
-    }
-
     private static PaymentSession NewSession()
     {
         return PaymentSession.Create(
@@ -417,9 +342,9 @@ public sealed class CheckoutServiceTests
 
         public List<PaymentEvent> Events { get; } = [];
 
-        public Action? BeforeStartProcessing { get; set; }
+        public List<OutboxMessage> Outbox { get; } = [];
 
-        public Action? BeforeSaveResult { get; set; }
+        public Action? BeforeStartProcessing { get; set; }
 
         public Task<PaymentSession?> GetByTokenAsync(string checkoutToken, CancellationToken cancellationToken)
         {
@@ -437,6 +362,7 @@ public sealed class CheckoutServiceTests
             PaymentSession session,
             DateTimeOffset now,
             PaymentEvent paymentEvent,
+            OutboxMessage outboxMessage,
             CancellationToken cancellationToken)
         {
             BeforeStartProcessing?.Invoke();
@@ -445,13 +371,13 @@ public sealed class CheckoutServiceTests
                 return Task.FromResult(false);
             }
 
+            Outbox.Add(outboxMessage);
             return Save(session, paymentEvent);
         }
 
         public Task<bool> TrySaveResultAsync(PaymentSession session, PaymentEvent paymentEvent, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            BeforeSaveResult?.Invoke();
             return Stored.Status == PaymentStatus.PROCESSING ? Save(session, paymentEvent) : Task.FromResult(false);
         }
 

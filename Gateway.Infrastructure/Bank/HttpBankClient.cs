@@ -27,6 +27,11 @@ public sealed class HttpBankClient(HttpClient httpClient) : IBankClient
             using var response = await httpClient.PostAsJsonAsync(DebitsPath, request, cancellationToken);
             return await MapAsync(request, response, cancellationToken);
         }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown must not be recorded as an unknown outcome; the message is redelivered later.
+            throw new OperationCanceledException("The bank debit was cancelled.", ex, cancellationToken);
+        }
         catch (Exception ex) when (ex is HttpRequestException
             or OperationCanceledException
             or JsonException
