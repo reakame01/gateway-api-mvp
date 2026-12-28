@@ -1,14 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text.Json;
 using Gateway.Application.Checkout;
+using static Gateway.Infrastructure.Bank.BankResponse;
 
 namespace Gateway.Infrastructure.Bank;
 
 public sealed class HttpBankClient(HttpClient httpClient) : IBankClient
 {
-    private const string DebitsPath = "bank/debits";
-    private const string SucceededStatus = "SUCCEEDED";
     private const string InsufficientFunds = "INSUFFICIENT_FUNDS";
     private const string AccountSuspended = "ACCOUNT_SUSPENDED";
     private const string AccountNotFound = "ACCOUNT_NOT_FOUND";
@@ -32,10 +30,7 @@ public sealed class HttpBankClient(HttpClient httpClient) : IBankClient
             // Shutdown must not be recorded as an unknown outcome; the message is redelivered later.
             throw new OperationCanceledException("The bank debit was cancelled.", ex, cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException
-            or OperationCanceledException
-            or JsonException
-            or IOException)
+        catch (Exception ex) when (IsUnclearOutcome(ex))
         {
             // The bank may already have debited, so never report these as a rejection.
             return BankDebitOutcome.Unknown;
@@ -53,9 +48,7 @@ public sealed class HttpBankClient(HttpClient httpClient) : IBankClient
                 var debit = await ReadAsync<DebitBody>(response, cancellationToken);
                 return debit is not null
                     && debit.Status == SucceededStatus
-                    && debit.GatewayReference == request.GatewayReference
-                    && debit.AccountNo == request.AccountNo
-                    && debit.Amount == request.Amount
+                    && debit.Matches(request)
                     ? BankDebitOutcome.Succeeded
                     : BankDebitOutcome.Unknown;
 
@@ -75,15 +68,4 @@ public sealed class HttpBankClient(HttpClient httpClient) : IBankClient
                 return BankDebitOutcome.Unknown;
         }
     }
-
-    // Parse the raw bytes so an unknown charset in the response headers cannot escape as an error.
-    private static async Task<T?> ReadAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        return JsonSerializer.Deserialize<T>(bytes, JsonSerializerOptions.Web);
-    }
-
-    private sealed record DebitBody(string? GatewayReference, string? AccountNo, long Amount, string? Status);
-
-    private sealed record ErrorBody(string? Code);
 }

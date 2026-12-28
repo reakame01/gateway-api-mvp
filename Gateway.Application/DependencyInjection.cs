@@ -1,4 +1,5 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Inquiry;
 using Gateway.Application.Outbox;
 using Gateway.Application.Payments;
 using Gateway.Application.PaymentSessions;
@@ -21,6 +22,7 @@ public static class DependencyInjection
     {
         services.AddScoped<OutboxPublisher>();
         services.AddScoped<PaymentProcessor>();
+        services.AddScoped<InquiryProcessor>();
         return services;
     }
 }

@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Confluent.Kafka;
 using Gateway.Application.Checkout;
+using Gateway.Application.Inquiry;
 using Gateway.Domain;
 using Gateway.Infrastructure.Bank;
 using Gateway.Infrastructure.Messaging;
@@ -45,6 +46,8 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
 
     public ConcurrentDictionary<string, int> BankCalls { get; } = new();
 
+    public ConcurrentDictionary<string, int> InquiryCalls { get; } = new();
+
     public async Task InitializeAsync()
     {
         await Task.WhenAll(Gateway.InitializeAsync(), _kafka.StartAsync());
@@ -73,7 +76,9 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
             ["PaymentWorker:RetryDelay"] = "00:00:00.200",
             ["Bank:BaseUrl"] = "http://mock-bank.test",
             ["Bank:Timeout"] = "00:00:02",
-            ["Bank:InquiryDelay"] = "00:00:05"
+            ["Bank:InquiryDelay"] = "00:00:05",
+            // Payment worker tests inspect sessions left PROCESSING, so inquiry is opt-in.
+            ["Inquiry:Enabled"] = "false"
         };
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
         {
@@ -83,15 +88,45 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
         return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
     }
 
-    public IHost BuildWorker(Action<IServiceCollection>? configure = null)
+    public IHost BuildWorker(Action<IServiceCollection>? configure = null) => BuildWorker(null, configure);
+
+    public IHost BuildInquiryWorker(Action<IServiceCollection>? configure = null)
+    {
+        return BuildWorker(new Dictionary<string, string?>
+        {
+            ["Bank:Timeout"] = "00:00:01",
+            ["Bank:InquiryDelay"] = "00:00:00.200",
+            ["Inquiry:Enabled"] = "true",
+            ["Inquiry:PollInterval"] = "00:00:00.100",
+            ["Inquiry:MaxAttempts"] = "2",
+            // Must stay above twice Bank:Timeout.
+            ["Inquiry:BaseDelay"] = "00:00:02.100",
+            ["Inquiry:MaxDelay"] = "00:00:02.100",
+            ["Inquiry:StaleAfter"] = "00:01:00"
+        }, configure);
+    }
+
+    public async Task StartInquiryWorkerAsync(Action<IServiceCollection>? configure = null)
+    {
+        await StopWorkerAsync();
+        _worker = BuildInquiryWorker(configure);
+        await _worker.StartAsync();
+    }
+
+    private IHost BuildWorker(IDictionary<string, string?>? overrides, Action<IServiceCollection>? configure)
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-        builder.Configuration.AddConfiguration(BuildConfiguration());
+        builder.Configuration.AddConfiguration(BuildConfiguration(overrides));
         builder.Logging.SetMinimumLevel(LogLevel.Trace);
         builder.Logging.AddProvider(new CapturingLoggerProvider(WorkerLogs));
         GatewayWorker::Gateway.Worker.WorkerRegistration.AddGatewayWorker(builder.Services, builder.Configuration);
         builder.Services.AddHttpClient<IBankClient, HttpBankClient>()
             .ConfigurePrimaryHttpMessageHandler(() => new BankHandler(this)
+            {
+                InnerHandler = Gateway.Bank.Server.CreateHandler()
+            });
+        builder.Services.AddHttpClient<IBankInquiryClient, HttpBankInquiryClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new InquiryHandler(this)
             {
                 InnerHandler = Gateway.Bank.Server.CreateHandler()
             });
@@ -260,6 +295,16 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
             var reference = json.RootElement.GetProperty("gatewayReference").GetString()!;
             fixture.BankCalls.AddOrUpdate(reference, 1, (_, count) => count + 1);
             return await base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private sealed class InquiryHandler(PaymentWorkerFixture fixture) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var reference = request.RequestUri!.Segments[^1];
+            fixture.InquiryCalls.AddOrUpdate(reference, 1, (_, count) => count + 1);
+            return base.SendAsync(request, cancellationToken);
         }
     }
 
