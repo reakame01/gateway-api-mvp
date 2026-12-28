@@ -1,3 +1,4 @@
+using Gateway.Application.Checkout;
 using Gateway.Application.PaymentSessions;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -9,6 +10,7 @@ public static class DependencyInjection
     {
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<PaymentSessionService>();
+        services.AddScoped<CheckoutService>();
         return services;
     }
 }

@@ -23,11 +23,11 @@ public sealed class PaymentSession
 
     public required string ReturnUrl { get; init; }
 
-    public string? PayerAccount { get; init; }
+    public string? PayerAccount { get; private set; }
 
     public required DateTimeOffset ExpiresAt { get; init; }
 
-    public DateTimeOffset? NextInquiryAt { get; init; }
+    public DateTimeOffset? NextInquiryAt { get; private set; }
 
     public int InquiryCount { get; init; }
 
@@ -103,5 +103,26 @@ public sealed class PaymentSession
     public void Expire()
     {
         Status = PaymentSessionStateMachine.Transition(Status, PaymentStatus.EXPIRED);
+    }
+
+    public void StartProcessing(string payerAccount)
+    {
+        Status = PaymentSessionStateMachine.Transition(Status, PaymentStatus.PROCESSING);
+        PayerAccount = payerAccount;
+    }
+
+    public void Succeed()
+    {
+        Status = PaymentSessionStateMachine.Transition(Status, PaymentStatus.SUCCEEDED);
+    }
+
+    public void Fail()
+    {
+        Status = PaymentSessionStateMachine.Transition(Status, PaymentStatus.FAILED);
+    }
+
+    public void ScheduleInquiry(DateTimeOffset nextInquiryAt)
+    {
+        NextInquiryAt = nextInquiryAt;
     }
 }
