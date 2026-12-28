@@ -31,4 +31,6 @@ jobs:
           dotnet test tests/MockBank.UnitTests/MockBank.UnitTests.csproj --configuration Release
 
       - name: Integration tests
-        run: dotnet test tests/Gateway.IntegrationTests/Gateway.IntegrationTests.csproj --configuration Release
+        run: |
+          dotnet test tests/Gateway.IntegrationTests/Gateway.IntegrationTests.csproj --configuration Release
+          dotnet test tests/MockBank.IntegrationTests/MockBank.IntegrationTests.csproj --configuration Release
