@@ -3,6 +3,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddHealthChecks();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<MerchantSimulator.WebhookReceiver>();
 
 var app = builder.Build();
 
@@ -14,6 +16,7 @@ if (app.Environment.IsDevelopment())
 app.UseAuthorization();
 app.MapControllers();
 app.MapHealthChecks("/health");
+app.MapPost("/webhooks", (HttpRequest request, MerchantSimulator.WebhookReceiver receiver) => receiver.ReceiveAsync(request));
 // Static on purpose: query parameters from the browser must never decide a payment result.
 app.MapGet("/result", () => Results.Content(
     """

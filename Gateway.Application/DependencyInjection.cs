@@ -1,8 +1,10 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Expiry;
 using Gateway.Application.Inquiry;
 using Gateway.Application.Outbox;
 using Gateway.Application.Payments;
 using Gateway.Application.PaymentSessions;
+using Gateway.Application.Webhooks;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Gateway.Application;
@@ -14,6 +16,7 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<PaymentSessionService>();
         services.AddScoped<CheckoutService>();
+        services.AddScoped<WebhookResendService>();
         return services;
     }
 
@@ -23,6 +26,8 @@ public static class DependencyInjection
         services.AddScoped<OutboxPublisher>();
         services.AddScoped<PaymentProcessor>();
         services.AddScoped<InquiryProcessor>();
+        services.AddScoped<ExpiryProcessor>();
+        services.AddScoped<WebhookProcessor>();
         return services;
     }
 }

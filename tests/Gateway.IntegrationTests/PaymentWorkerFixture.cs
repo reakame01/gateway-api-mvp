@@ -78,7 +78,11 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
             ["Bank:Timeout"] = "00:00:02",
             ["Bank:InquiryDelay"] = "00:00:05",
             // Payment worker tests inspect sessions left PROCESSING, so inquiry is opt-in.
-            ["Inquiry:Enabled"] = "false"
+            ["Inquiry:Enabled"] = "false",
+            // Existing worker tests do not host a merchant receiver.
+            ["Webhook:Enabled"] = "false",
+            ["Expiry:Enabled"] = "false",
+            ["Secrets:WebhookEncryptionKey"] = "dev-only-32-byte-webhook-key!!"
         };
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
         {
@@ -110,6 +114,29 @@ public sealed class PaymentWorkerFixture : IAsyncLifetime
     {
         await StopWorkerAsync();
         _worker = BuildInquiryWorker(configure);
+        await _worker.StartAsync();
+    }
+
+    public IHost BuildWebhookWorker(Action<IServiceCollection>? configure = null)
+    {
+        return BuildWorker(new Dictionary<string, string?>
+        {
+            ["Webhook:Enabled"] = "true",
+            ["Webhook:Timeout"] = "00:00:01",
+            ["Webhook:RetryDelays:10s"] = "00:00:00.400",
+            ["Webhook:RetryDelays:1m"] = "00:00:00.400",
+            ["Webhook:RetryDelays:5m"] = "00:00:00.400",
+            ["Webhook:ConsumerGroupId"] = "webhook-worker-tests",
+            ["Expiry:Enabled"] = "true",
+            ["Expiry:PollInterval"] = "00:00:00.200",
+            ["Expiry:BatchSize"] = "20"
+        }, configure);
+    }
+
+    public async Task StartWebhookWorkerAsync(Action<IServiceCollection>? configure = null)
+    {
+        await StopWorkerAsync();
+        _worker = BuildWebhookWorker(configure);
         await _worker.StartAsync();
     }
 

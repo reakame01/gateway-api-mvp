@@ -15,6 +15,12 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
 
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
+    public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
+
+    public DbSet<WebhookEvent> WebhookEvents => Set<WebhookEvent>();
+
+    public DbSet<WebhookAttempt> WebhookAttempts => Set<WebhookAttempt>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("public");
@@ -117,6 +123,69 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasIndex(message => new { message.CreatedAt, message.Id })
                 .HasDatabaseName("IX_outbox_messages_pending")
                 .HasFilter("published_at IS NULL");
+        });
+
+        modelBuilder.Entity<LedgerEntry>(entity =>
+        {
+            entity.ToTable("ledger_entries", table =>
+            {
+                table.HasCheckConstraint("CK_ledger_entries_amount", "amount > 0");
+                table.HasCheckConstraint("CK_ledger_entries_direction", "direction IN ('DEBIT', 'CREDIT')");
+            });
+            entity.HasKey(entry => entry.Id);
+            entity.Property(entry => entry.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(entry => entry.PaymentId).HasColumnName("payment_id").HasMaxLength(64).IsRequired();
+            entity.Property(entry => entry.Account).HasColumnName("account").HasMaxLength(64).IsRequired();
+            entity.Property(entry => entry.Direction)
+                .HasColumnName("direction")
+                .HasMaxLength(16)
+                .HasConversion<string>()
+                .IsRequired();
+            entity.Property(entry => entry.Amount).HasColumnName("amount").HasColumnType("bigint");
+            entity.Property(entry => entry.CreatedAt).HasColumnName("created_at");
+            entity.HasIndex(entry => new { entry.PaymentId, entry.Account }).IsUnique();
+            entity.HasOne<PaymentSession>()
+                .WithMany()
+                .HasForeignKey(entry => entry.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<WebhookEvent>(entity =>
+        {
+            entity.ToTable("webhook_events");
+            entity.HasKey(webhookEvent => webhookEvent.Id);
+            entity.Property(webhookEvent => webhookEvent.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(webhookEvent => webhookEvent.PaymentId).HasColumnName("payment_id").HasMaxLength(64).IsRequired();
+            entity.Property(webhookEvent => webhookEvent.Type).HasColumnName("type").HasMaxLength(64).IsRequired();
+            entity.Property(webhookEvent => webhookEvent.Payload).HasColumnName("payload").HasColumnType("text").IsRequired();
+            entity.Property(webhookEvent => webhookEvent.Status)
+                .HasColumnName("status")
+                .HasMaxLength(32)
+                .HasConversion<string>()
+                .IsRequired();
+            entity.Property(webhookEvent => webhookEvent.CreatedAt).HasColumnName("created_at");
+            entity.HasIndex(webhookEvent => new { webhookEvent.PaymentId, webhookEvent.Type }).IsUnique();
+            entity.HasOne<PaymentSession>()
+                .WithMany()
+                .HasForeignKey(webhookEvent => webhookEvent.PaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<WebhookAttempt>(entity =>
+        {
+            entity.ToTable("webhook_attempts");
+            entity.HasKey(attempt => attempt.Id);
+            entity.Property(attempt => attempt.Id).HasColumnName("id").HasMaxLength(64);
+            entity.Property(attempt => attempt.EventId).HasColumnName("event_id").HasMaxLength(64).IsRequired();
+            entity.Property(attempt => attempt.AttemptNo).HasColumnName("attempt_no");
+            entity.Property(attempt => attempt.HttpStatus).HasColumnName("http_status");
+            entity.Property(attempt => attempt.Error).HasColumnName("error").HasMaxLength(256);
+            entity.Property(attempt => attempt.CreatedAt).HasColumnName("created_at");
+            entity.HasIndex(attempt => new { attempt.EventId, attempt.AttemptNo }).IsUnique();
+            entity.HasOne<WebhookEvent>()
+                .WithMany()
+                .HasForeignKey(attempt => attempt.EventId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         base.OnModelCreating(modelBuilder);
