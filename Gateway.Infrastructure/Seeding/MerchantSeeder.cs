@@ -22,9 +22,20 @@ public sealed class MerchantSeeder(
         foreach (var merchant in merchants)
         {
             var id = merchant["Id"] ?? throw new InvalidOperationException("Merchant seed Id is missing.");
+            var webhookUrl = merchant["WebhookUrl"] ?? throw new InvalidOperationException("Merchant seed WebhookUrl is missing.");
             var existing = await db.Merchants.SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
             if (existing is not null)
             {
+                if (!string.Equals(existing.WebhookUrl, webhookUrl, StringComparison.Ordinal))
+                {
+                    // Compose and local runs share the database but not the merchant host name.
+                    await db.Merchants
+                        .Where(row => row.Id == id)
+                        .ExecuteUpdateAsync(
+                            setters => setters.SetProperty(row => row.WebhookUrl, webhookUrl),
+                            cancellationToken);
+                }
+
                 continue;
             }
 
@@ -36,7 +47,7 @@ public sealed class MerchantSeeder(
                 Id = id,
                 Name = merchant["Name"] ?? id,
                 ApiKeyHash = ApiKeyHasher.Hash(apiKey),
-                WebhookUrl = merchant["WebhookUrl"] ?? throw new InvalidOperationException("Merchant seed WebhookUrl is missing."),
+                WebhookUrl = webhookUrl,
                 WebhookSecretEncrypted = secretProtector.Protect(webhookSecret),
                 CreatedAt = DateTimeOffset.UtcNow
             });

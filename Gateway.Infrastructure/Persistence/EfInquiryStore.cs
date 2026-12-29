@@ -57,7 +57,8 @@ public sealed class EfInquiryStore(GatewayDbContext db) : IInquiryStore
                     setters => setters.SetProperty(row => row.Status, session.Status),
                     cancellationToken),
             paymentEvent,
-            cancellationToken);
+            cancellationToken,
+            outcomeSession: session);
     }
 
     private IQueryable<PaymentSession> Due(DateTimeOffset now, DateTimeOffset staleBefore)

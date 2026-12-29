@@ -21,6 +21,26 @@ public static class WorkerRegistration
             services.AddHostedService<InquiryService>();
         }
 
+        var webhook = Infrastructure.DependencyInjection.ReadWebhookSettings(configuration);
+        webhook.Validate();
+        var expiry = Infrastructure.DependencyInjection.ReadExpirySettings(configuration);
+        expiry.Validate();
+
+        if (webhook.Enabled)
+        {
+            if (string.IsNullOrWhiteSpace(configuration["Secrets:WebhookEncryptionKey"]))
+            {
+                throw new InvalidOperationException("Secrets:WebhookEncryptionKey is missing.");
+            }
+
+            services.AddHostedService<WebhookConsumerService>();
+        }
+
+        if (expiry.Enabled)
+        {
+            services.AddHostedService<ExpiryService>();
+        }
+
         return services;
     }
 }

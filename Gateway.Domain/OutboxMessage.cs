@@ -27,4 +27,9 @@ public sealed class OutboxMessage
 public static class OutboxTopics
 {
     public const string PaymentRequested = "payment.requested";
+    public const string WebhookSend = "webhook.send";
+    public const string WebhookRetry10s = "webhook.retry.10s";
+    public const string WebhookRetry1m = "webhook.retry.1m";
+    public const string WebhookRetry5m = "webhook.retry.5m";
+    public const string WebhookDlq = "webhook.dlq";
 }

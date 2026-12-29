@@ -67,7 +67,8 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
                     setters => setters.SetProperty(row => row.Status, session.Status),
                     cancellationToken),
             paymentEvent,
-            cancellationToken);
+            cancellationToken,
+            outcomeSession: session);
     }
 
     public async Task<bool> TryScheduleInquiryAsync(PaymentSession session, CancellationToken cancellationToken)
@@ -90,7 +91,8 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
         Func<Task<int>> update,
         PaymentEvent paymentEvent,
         CancellationToken cancellationToken,
-        OutboxMessage? outboxMessage = null)
+        OutboxMessage? outboxMessage = null,
+        PaymentSession? outcomeSession = null)
     {
         // The status change, its event, and any outbox message commit together,
         // so a PROCESSING payment always has the message that will settle it.
@@ -105,6 +107,14 @@ public sealed class EfCheckoutStore(GatewayDbContext db) : ICheckoutStore
         if (outboxMessage is not null)
         {
             db.OutboxMessages.Add(outboxMessage);
+        }
+
+        if (outcomeSession is not null)
+        {
+            // Ledger and webhook rows join this transaction only after the status update won.
+            var writer = new PaymentOutcomeWriter(db);
+            var stored = await writer.LoadAsync(outcomeSession.Id, cancellationToken);
+            await writer.WriteAsync(stored, paymentEvent.CreatedAt, cancellationToken);
         }
 
         try

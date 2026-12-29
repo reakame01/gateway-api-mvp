@@ -1,8 +1,11 @@
 using Gateway.Application.Checkout;
+using Gateway.Application.Expiry;
 using Gateway.Application.Inquiry;
 using Gateway.Application.Outbox;
 using Gateway.Application.PaymentSessions;
+using Gateway.Application.Webhooks;
 using Gateway.Infrastructure.Bank;
+using Gateway.Infrastructure.Webhooks;
 using Gateway.Infrastructure.Messaging;
 using Gateway.Infrastructure.Persistence;
 using Gateway.Infrastructure.Security;
@@ -40,6 +43,7 @@ public static class DependencyInjection
             ReadDuration(configuration["Bank:InquiryDelay"], TimeSpan.FromSeconds(5))));
 
         services.AddScoped<IOutboxStore, EfOutboxStore>();
+        services.AddScoped<IWebhookStore, EfWebhookStore>();
 
         // Gateway.Api shares this registration without a bank address; AddWorkerMessaging requires one.
         services.AddHttpClient<IBankClient, HttpBankClient>(client => ConfigureBankClient(client, configuration));
@@ -84,7 +88,12 @@ public static class DependencyInjection
             ReadDuration(configuration["PaymentWorker:RetryDelay"], TimeSpan.FromSeconds(2))));
 
         services.AddSingleton(ReadInquirySettings(configuration));
+        services.AddSingleton(ReadExpirySettings(configuration));
         services.AddScoped<IInquiryStore, EfInquiryStore>();
+        services.AddScoped<IExpiryStore, EfExpiryStore>();
+        services.AddSingleton(ReadWebhookSettings(configuration));
+        services.AddHttpClient<IWebhookSender, HttpWebhookSender>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient<IBankInquiryClient, HttpBankInquiryClient>(client => ConfigureBankClient(client, configuration));
         services.AddSingleton<IMessagePublisher, KafkaMessagePublisher>();
         services.AddSingleton<KafkaTopicInitializer>();
@@ -103,6 +112,26 @@ public static class DependencyInjection
             configuration.GetValue("Inquiry:MaxDelay", TimeSpan.FromMinutes(1)),
             configuration.GetValue("Inquiry:StaleAfter", TimeSpan.FromMinutes(1)),
             ReadBankTimeout(configuration));
+    }
+
+    public static WebhookSettings ReadWebhookSettings(IConfiguration configuration)
+    {
+        var groupId = configuration["Webhook:ConsumerGroupId"];
+        return new WebhookSettings(
+            configuration.GetValue("Webhook:Enabled", true),
+            configuration.GetValue("Webhook:Timeout", TimeSpan.FromSeconds(5)),
+            configuration.GetValue("Webhook:RetryDelays:10s", TimeSpan.FromSeconds(10)),
+            configuration.GetValue("Webhook:RetryDelays:1m", TimeSpan.FromMinutes(1)),
+            configuration.GetValue("Webhook:RetryDelays:5m", TimeSpan.FromMinutes(5)),
+            string.IsNullOrWhiteSpace(groupId) ? "webhook-worker" : groupId);
+    }
+
+    public static ExpirySettings ReadExpirySettings(IConfiguration configuration)
+    {
+        return new ExpirySettings(
+            configuration.GetValue("Expiry:Enabled", true),
+            configuration.GetValue("Expiry:PollInterval", TimeSpan.FromSeconds(5)),
+            configuration.GetValue("Expiry:BatchSize", 50));
     }
 
     private static string Require(IConfiguration configuration, string key)

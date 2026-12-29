@@ -78,8 +78,25 @@ public sealed class EfPaymentSessionStore(GatewayDbContext db) : IPaymentSession
         }
 
         db.PaymentEvents.Add(paymentEvent);
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (toStatus == PaymentStatus.EXPIRED)
+        {
+            // Expiry writes the webhook in the same transaction as the status change.
+            var writer = new PaymentOutcomeWriter(db);
+            var stored = await writer.LoadAsync(sessionId, cancellationToken);
+            await writer.WriteAsync(stored, paymentEvent.CreatedAt, cancellationToken);
+        }
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            db.ChangeTracker.Clear();
+            throw;
+        }
+
         return true;
     }
 

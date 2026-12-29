@@ -67,6 +67,52 @@ namespace Gateway.Infrastructure.Persistence.Migrations
                     b.ToTable("idempotency_keys", "public");
                 });
 
+            modelBuilder.Entity("Gateway.Domain.LedgerEntry", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Account")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("account");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("amount");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("direction");
+
+                    b.Property<string>("PaymentId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payment_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentId", "Account")
+                        .IsUnique();
+
+                    b.ToTable("ledger_entries", "public", t =>
+                        {
+                            t.HasCheckConstraint("CK_ledger_entries_amount", "amount > 0");
+
+                            t.HasCheckConstraint("CK_ledger_entries_direction", "direction IN ('DEBIT', 'CREDIT')");
+                        });
+                });
+
             modelBuilder.Entity("Gateway.Domain.Merchant", b =>
                 {
                     b.Property<string>("Id")
@@ -265,6 +311,86 @@ namespace Gateway.Infrastructure.Persistence.Migrations
                     b.ToTable("payment_sessions", "public");
                 });
 
+            modelBuilder.Entity("Gateway.Domain.WebhookAttempt", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AttemptNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt_no");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("error");
+
+                    b.Property<string>("EventId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("event_id");
+
+                    b.Property<int?>("HttpStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("http_status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId", "AttemptNo")
+                        .IsUnique();
+
+                    b.ToTable("webhook_attempts", "public");
+                });
+
+            modelBuilder.Entity("Gateway.Domain.WebhookEvent", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("payload");
+
+                    b.Property<string>("PaymentId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("type");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentId", "Type")
+                        .IsUnique();
+
+                    b.ToTable("webhook_events", "public");
+                });
+
             modelBuilder.Entity("Gateway.Domain.IdempotencyKey", b =>
                 {
                     b.HasOne("Gateway.Domain.Merchant", null)
@@ -276,6 +402,15 @@ namespace Gateway.Infrastructure.Persistence.Migrations
                     b.HasOne("Gateway.Domain.PaymentSession", null)
                         .WithMany()
                         .HasForeignKey("PaymentSessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gateway.Domain.LedgerEntry", b =>
+                {
+                    b.HasOne("Gateway.Domain.PaymentSession", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -294,6 +429,24 @@ namespace Gateway.Infrastructure.Persistence.Migrations
                     b.HasOne("Gateway.Domain.Merchant", null)
                         .WithMany()
                         .HasForeignKey("MerchantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gateway.Domain.WebhookAttempt", b =>
+                {
+                    b.HasOne("Gateway.Domain.WebhookEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gateway.Domain.WebhookEvent", b =>
+                {
+                    b.HasOne("Gateway.Domain.PaymentSession", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
